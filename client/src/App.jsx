@@ -94,7 +94,7 @@ export default function App() {
         {view === 'queue' && isStaff(user) && (
           <Queue onViewTicket={(id) => openTicket(id, 'queue')} />
         )}
-        {view === 'detail' && <TicketDetail id={detailId} onBack={() => setView(backTo)} />}
+        {view === 'detail' && <TicketDetail id={detailId} user={user} onBack={() => setView(backTo)} />}
       </main>
     </>
   );

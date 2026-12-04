@@ -202,3 +202,7 @@ th { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; colo
   td { border: none; padding: 0.3rem 0; display: flex; justify-content: space-between; gap: 1rem; }
   td::before { content: attr(data-label); color: var(--muted); font-size: 0.8rem; text-transform: uppercase; }
 }
+
+/* Sprint 3: technician controls on the ticket page */
+.staff-actions { border-top: 1px solid #e3e7ef; margin-top: 1rem; padding-top: 0.5rem; }
+.staff-actions select { width: auto; }

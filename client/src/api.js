@@ -66,4 +66,6 @@ export const api = {
   myTickets: () => request('/tickets/mine'),
   queue: () => request('/tickets/queue'),
   ticket: (id) => request(`/tickets/${id}`),
+  updateTicket: (id, body) => request(`/tickets/${id}`, { method: 'PATCH', body }),
+  triage: (body) => request('/tickets/triage', { method: 'POST', body }),
 };
