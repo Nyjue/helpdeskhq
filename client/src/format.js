@@ -1,5 +1,6 @@
 export const CATEGORIES = ['Hardware', 'Software', 'Network', 'Account Access', 'Other'];
 export const PRIORITIES = ['Low', 'Medium', 'High', 'Critical'];
+export const STATUSES = ['Open', 'In Progress', 'Waiting on User', 'Resolved', 'Closed'];
 
 // Ticket 7 -> "HD-0007"
 export const ticketNumber = (id) => `HD-${String(id).padStart(4, '0')}`;

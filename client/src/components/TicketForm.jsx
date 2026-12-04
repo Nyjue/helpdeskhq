@@ -10,6 +10,24 @@ export default function TicketForm({ onViewTicket, onViewMine }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState(null);
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestion, setSuggestion] = useState(null);
+
+  // AI triage: ask the server for a category and urgency, then fill them in.
+  // The user can still change either one before submitting.
+  async function suggest() {
+    setSuggesting(true);
+    setMessage('');
+    try {
+      const { suggestion: s } = await api.triage({ title: form.title, description: form.description });
+      setForm((f) => ({ ...f, category: s.category, priority: s.priority }));
+      setSuggestion(s);
+    } catch (err) {
+      setMessage(err.message);
+    } finally {
+      setSuggesting(false);
+    }
+  }
 
   const update = (field) => (e) => setForm({ ...form, [field]: e.target.value });
 
@@ -22,6 +40,7 @@ export default function TicketForm({ onViewTicket, onViewMine }) {
       const { ticket } = await api.createTicket(form);
       setCreated(ticket);
       setForm(EMPTY);
+      setSuggestion(null);
     } catch (err) {
       setErrors(err.fields || {});
       setMessage(Object.keys(err.fields || {}).length ? '' : err.message);
@@ -95,6 +114,18 @@ export default function TicketForm({ onViewTicket, onViewMine }) {
             placeholder="What happened, what you expected, and anything you already tried."
           />
           {errors.description && <p className="error">{errors.description}</p>}
+        </div>
+
+        <div className="row">
+          <button type="button" className="btn" onClick={suggest} disabled={suggesting}>
+            {suggesting ? 'Thinking...' : 'Suggest category & urgency'}
+          </button>
+          {suggestion && (
+            <span className="hint">
+              Suggested {suggestion.category} / {suggestion.priority}
+              {suggestion.source === 'ai' ? ' by AI' : ' from keywords'}. You can change them.
+            </span>
+          )}
         </div>
 
         {message && <p className="error banner" role="alert">{message}</p>}

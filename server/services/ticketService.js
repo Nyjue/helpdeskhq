@@ -3,7 +3,7 @@
 
 const { Ticket, User } = require('../models');
 const { HttpError } = require('../errors');
-const { CATEGORIES, PRIORITIES, FINISHED_STATUSES } = require('../constants');
+const { CATEGORIES, PRIORITIES, STATUSES, FINISHED_STATUSES } = require('../constants');
 
 const STAFF_ROLES = ['technician', 'manager'];
 
@@ -43,6 +43,33 @@ function sortQueue(tickets) {
     if (byPriority !== 0) return byPriority;
     return new Date(a.createdAt) - new Date(b.createdAt);
   });
+}
+
+// Checks a technician's update ({ status?, assigneeId? }). Pure, so it can be
+// unit tested without a database. assigneeId may be null to unassign.
+function validateTicketUpdate(input = {}) {
+  const errors = {};
+  const value = {};
+  const hasStatus = Object.prototype.hasOwnProperty.call(input, 'status');
+  const hasAssignee = Object.prototype.hasOwnProperty.call(input, 'assigneeId');
+
+  if (!hasStatus && !hasAssignee) {
+    errors.status = 'Send a new status, an assignee, or both.';
+    return { errors, value };
+  }
+
+  if (hasStatus) {
+    if (!STATUSES.includes(input.status)) errors.status = 'Choose a valid status.';
+    else value.status = input.status;
+  }
+
+  if (hasAssignee) {
+    if (input.assigneeId === null) value.assigneeId = null;
+    else if (Number.isInteger(input.assigneeId) && input.assigneeId > 0) value.assigneeId = input.assigneeId;
+    else errors.assigneeId = 'Assignee must be a user id or null.';
+  }
+
+  return { errors, value };
 }
 
 function isStaff(user) {
@@ -114,8 +141,37 @@ async function getQueue() {
   return sortQueue(open.map(serializeTicket));
 }
 
+// Technicians and managers change a ticket's status and/or who owns it.
+// (The route already blocks requesters with requireRole.)
+async function updateTicket(user, id, input) {
+  const { errors, value } = validateTicketUpdate(input);
+  if (Object.keys(errors).length > 0) {
+    throw new HttpError(400, 'Please fix the highlighted fields.', errors);
+  }
+
+  const ticketId = Number(id);
+  const ticket = Number.isInteger(ticketId) && ticketId > 0 ? await Ticket.findByPk(ticketId) : null;
+  if (!ticket) throw new HttpError(404, 'Ticket not found.');
+
+  // Tickets can only be assigned to staff, never to a requester.
+  if (value.assigneeId) {
+    const assignee = await User.findByPk(value.assigneeId);
+    if (!assignee || !isStaff(assignee)) {
+      throw new HttpError(400, 'Please fix the highlighted fields.', {
+        assigneeId: 'Tickets can only be assigned to a technician or manager.',
+      });
+    }
+  }
+
+  await ticket.update(value);
+  const full = await Ticket.findByPk(ticket.id, { include: withPeople });
+  return serializeTicket(full);
+}
+
 module.exports = {
   validateTicketInput,
+  validateTicketUpdate,
+  updateTicket,
   priorityWeight,
   sortQueue,
   isStaff,
