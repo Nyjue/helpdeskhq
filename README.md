@@ -4,7 +4,7 @@
 
 A lightweight IT help desk ticket tracker for small teams that can't justify tools like ServiceNow or Jira Service Management. Users submit tickets and track their status. Technicians work a prioritized queue, assign tickets to themselves, and update status. AI triage suggests a category and urgency for every new ticket.
 
-**Live app:** https://helpdeskhq.onrender.com
+**Live app (Google Cloud Run):** _add your Cloud Run URL here after the first deploy_
 **Jira:** https://nyjue.atlassian.net/jira/software/projects/HEL/boards/35/backlog
 
 ![Technician queue](docs/screenshots/queue.png)
@@ -31,8 +31,9 @@ A lightweight IT help desk ticket tracker for small teams that can't justify too
 | Database | SQLite via Sequelize ORM |
 | Auth | JSON Web Tokens + bcrypt password hashing |
 | Testing | Jest + Supertest (in-memory SQLite) |
-| CI/CD | GitHub Actions → Render deploy hook |
-| Hosting | Render (one web service serves the API and the React build) |
+| CI/CD | GitHub Actions → Google Cloud Run |
+| Container | Docker (multi-stage build) |
+| Hosting | Google Cloud Run (one container serves the API and the React build) |
 
 ---
 
@@ -109,7 +110,7 @@ React (client/src)  ──fetch /api──▶  Express app (server/app.js)
 ### API
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/api/health` | none | Health check (Render uses it) |
+| GET | `/api/health` | none | Health check (the deploy pipeline checks it after every deploy) |
 | POST | `/api/auth/register` | none | Create a requester account |
 | POST | `/api/auth/login` | none | Returns a JWT |
 | GET | `/api/auth/me` | any user | Current user |
@@ -172,20 +173,56 @@ Error handling is tested throughout: missing or invalid fields return **400** wi
 
 The workflow lives in `.github/workflows/ci.yml`.
 
+```
+push / PR ──▶ Test job: npm ci → npm test → npm run build
+                   │ (main only, and only if tests pass)
+                   ▼
+              Deploy job: auth to GCP → Cloud Build builds the Dockerfile
+                   → deploy to Cloud Run → curl /api/health
+```
+
 1. **On every pull request**, GitHub Actions installs dependencies, runs the full test suite, and builds the React app. A red check means the PR shouldn't be merged.
-2. **On every push to `main`**, the same tests run. Only if they pass does the `deploy` job call Render's deploy hook, and Render then rebuilds and redeploys the live app.
+2. **On every push to `main`**, the same tests run. Only if they pass does the `deploy` job build the Docker image and deploy it to **Google Cloud Run**.
+3. After deploying, the pipeline calls `/api/health` on the live URL. If the app didn't come up, the run fails.
 
-Render's own auto-deploy is turned off, so **broken code can't reach production**. A failing test stops the deploy.
+So **broken code can't reach production**: a failing test stops the deploy.
 
-**Setup** (one time):
-1. Render → your service → Settings → copy the **Deploy Hook** URL, and set Auto-Deploy to **Off**.
-2. GitHub → repo → Settings → Secrets and variables → Actions → New secret named `RENDER_DEPLOY_HOOK`, with the hook URL as its value.
+### Docker
+The `Dockerfile` uses two stages. The first installs everything and builds the React app. The second copies only production dependencies, the server code, and the built React files, so the final image stays small. Cloud Run sends traffic to port 8080.
+
+Run the container locally:
+```bash
+docker build -t helpdeskhq .
+docker run -p 8080:8080 -e JWT_SECRET=dev-secret helpdeskhq
+# open http://localhost:8080
+```
+
+### GCP setup (one time)
+1. In the [Google Cloud Console](https://console.cloud.google.com), create a project and note its **Project ID**.
+2. Enable these APIs: **Cloud Run Admin API**, **Cloud Build API**, **Artifact Registry API**.
+3. IAM & Admin → Service Accounts → **Create service account** (`github-deployer`). Give it these roles:
+   - Cloud Run Admin
+   - Cloud Build Editor
+   - Artifact Registry Administrator
+   - Storage Admin
+   - Service Account User
+   - Service Usage Consumer
+4. Open the service account → **Keys** → Add key → JSON. A file downloads.
+5. GitHub → repo → Settings → Secrets and variables → Actions → add three secrets:
+
+| Secret | Value |
+|---|---|
+| `GCP_PROJECT_ID` | Your project ID |
+| `GCP_SA_KEY` | The full contents of the JSON key file |
+| `JWT_SECRET` | Any long random string |
+
+6. Push to `main` (or re-run the workflow). The deploy step prints the live URL.
 
 ---
 
 ## Monitoring & Error Handling
-- `GET /api/health` returns `{ "status": "ok" }`. Render pings it and restarts the service if it fails.
-- Unexpected server errors are logged with `console.error` (visible in Render → Logs), and users get a friendly 500 message instead of a stack trace.
+- `GET /api/health` returns `{ "status": "ok" }`. The pipeline checks it after every deploy.
+- Unexpected server errors are logged with `console.error` (visible in Google Cloud Console → Cloud Run → helpdeskhq → Logs), and users get a friendly 500 message instead of a stack trace.
 - AI triage failures are logged as warnings, and the user automatically gets a keyword suggestion instead.
 
 ---
@@ -194,14 +231,15 @@ Render's own auto-deploy is turned off, so **broken code can't reach production*
 
 | Problem | Cause | Fix |
 |---|---|---|
-| Tickets disappear after a deploy | Render's free plan has no persistent disk, so the SQLite file resets on each deploy | Expected on the free plan. Demo accounts are re-created on startup. For real use, add a Render disk and point `DB_STORAGE` at it |
-| First page load takes 30–60 seconds | Free Render services sleep after 15 minutes idle | Wait for it to wake up. This is normal on the free plan |
-| `JWT_SECRET must be set when NODE_ENV=production` | Missing secret in production | Add `JWT_SECRET` in Render → Environment (the blueprint generates one) |
+| Tickets disappear after a deploy or after the app sits idle | Cloud Run containers don't keep files, so the SQLite file resets when a new container starts | Expected for this demo. Demo accounts are re-created on startup. For real use, move to Cloud SQL (only `server/db.js` changes) |
+| First page load takes a few seconds | Cloud Run scales to zero when idle and cold-starts on the next request | Normal. It's fast after the first request |
+| `JWT_SECRET must be set when NODE_ENV=production` | Missing secret in production | Add the `JWT_SECRET` GitHub secret and re-run the deploy |
 | `sqlite3` build errors on install | Native module didn't match the Node version | Use Node 20+, delete `node_modules`, run `npm install` again |
 | React app shows "Cannot reach the server" locally | API isn't running | Start `npm run dev:server` in a second terminal |
 | "Your session has expired" | JWTs last 8 hours | Log in again |
-| Suggestions always say "from keywords" | No `AI_API_KEY` set, or the AI call failed | Set `AI_API_KEY` and check Render logs for a triage warning |
-| Deploy job fails with "RENDER_DEPLOY_HOOK secret is not set" | Missing GitHub secret | See CI/CD setup above |
+| Suggestions always say "from keywords" | No `AI_API_KEY` set, or the AI call failed | Set `AI_API_KEY` and check the Cloud Run logs for a triage warning |
+| Deploy job fails at "Authenticate to Google Cloud" | `GCP_SA_KEY` secret missing or pasted wrong | Paste the whole JSON key file as the secret value |
+| Deploy job fails with a permission error | Service account is missing a role | Check the role list in GCP setup above |
 | Tests fail locally but pass in CI | Old dependencies | Run `npm ci` to install exactly what's in `package-lock.json` |
 
 **Debugging tips**
@@ -215,8 +253,8 @@ Render's own auto-deploy is turned off, so **broken code can't reach production*
 ## Project Management
 Built over three sprints, tracked in [Jira](https://nyjue.atlassian.net/jira/software/projects/HEL/boards/35/backlog).
 - **Sprint 1 (MVP):** accounts and roles, ticket submission, my tickets, technician queue, deploy
-- **Sprint 2:** test suite and deployment fixes
-- **Sprint 3:** technician status and assignment updates, AI triage (Strategy pattern), CI/CD pipeline, documentation
+- **Sprint 2 (CI/CD):** automated test suite, GitHub Actions pipeline, Docker, automated deploy to Google Cloud Run
+- **Sprint 3:** technician status and assignment updates, AI triage (Strategy pattern), UI polish, documentation
 
 ## Author
 Nyjuel Bennett: Newberry College, Computer Science

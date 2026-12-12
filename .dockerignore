@@ -1,0 +1,12 @@
+node_modules
+client/node_modules
+client/dist
+coverage
+data
+*.sqlite
+.env
+.env.*
+.git
+.github
+docs
+tests

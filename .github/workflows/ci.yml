@@ -1,7 +1,14 @@
 # CI/CD for HelpDeskHQ
-#  - Every pull request and every push to main runs the full test suite.
-#  - Only when tests pass on main does the deploy job tell Render to redeploy.
-# Setup: add your Render Deploy Hook URL as a repo secret named RENDER_DEPLOY_HOOK.
+#  - Every pull request and every push to main runs the full test suite
+#    and makes sure the React app builds.
+#  - Only when tests pass on main does the deploy job ship the app to
+#    Google Cloud Run.
+#
+# One-time setup (GitHub -> Settings -> Secrets and variables -> Actions):
+#   GCP_PROJECT_ID  your Google Cloud project ID
+#   GCP_SA_KEY      JSON key for the deploy service account
+#   JWT_SECRET      long random string used to sign login tokens
+# See "CI/CD" in the README for the full GCP setup steps.
 
 name: CI/CD
 
@@ -9,6 +16,10 @@ on:
   pull_request:
   push:
     branches: [main]
+
+env:
+  SERVICE: helpdeskhq
+  REGION: us-east1
 
 jobs:
   test:
@@ -26,17 +37,37 @@ jobs:
       - run: npm run build
 
   deploy:
-    name: Deploy to Render
+    name: Deploy to Google Cloud Run
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - name: Trigger Render deploy
-        env:
-          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      # Builds the image from the Dockerfile with Cloud Build and deploys it.
+      # max-instances=1 keeps one SQLite database instead of several.
+      - name: Deploy to Cloud Run
+        id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+          service: ${{ env.SERVICE }}
+          region: ${{ env.REGION }}
+          source: .
+          flags: --allow-unauthenticated --max-instances=1 --port=8080
+          env_vars: |-
+            NODE_ENV=production
+            JWT_SECRET=${{ secrets.JWT_SECRET }}
+
+      - name: Smoke test the live app
         run: |
-          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
-            echo "RENDER_DEPLOY_HOOK secret is not set. Add it in Settings > Secrets and variables > Actions."
-            exit 1
-          fi
-          curl --fail -X POST "$RENDER_DEPLOY_HOOK"
+          URL="${{ steps.deploy.outputs.url }}"
+          echo "Deployed to $URL"
+          curl --fail --retry 5 --retry-delay 5 "$URL/api/health"
